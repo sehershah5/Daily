@@ -1,0 +1,8 @@
+[
+ {
+  "date": "2026-12-26",
+  "kind": "circle_burst",
+  "title": "Circle: Neon Rush",
+  "formulas": "growth=3+sin(t)*2+n*0.1 tick=0.50"
+ }
+]
