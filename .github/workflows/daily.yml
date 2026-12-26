@@ -36,11 +36,15 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
+      - name: Check the files are there
+        run: |
+          ls -la
+          test -f daily.py || { echo "ERROR: daily.py is missing from the main folder of the repository"; exit 1; }
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
       - name: Install FFmpeg and fonts
         run: |
@@ -48,7 +52,7 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - name: Install Python packages
-        run: pip install -r requirements.txt
+        run: pip install numpy "pillow>=10.1" requests python-dotenv
 
       - name: Make the video and send it to Telegram
         env:
