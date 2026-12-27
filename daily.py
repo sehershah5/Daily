@@ -2,16 +2,20 @@
 """
 daily.py - makes ONE satisfying physics-simulation video and sends it to Telegram.
 
-The video type rotates every day:  tower_race -> circle_burst -> press_burst
+The video type rotates every day:  neon_tower (your D PHYSICS code) -> circle_burst -> press_burst
     python daily.py                 -> today's type
-    python daily.py circle_burst    -> force a type (tower_race / circle_burst / press_burst)
+    python daily.py circle_burst    -> force a type (neon_tower / tower_race / circle_burst / press_burst)
 
 Settings (environment variables, or a .env file next to this script):
-    ANTHROPIC_API_KEY    optional. AI invents the daily recipe (formulas, colors, title).
-                         Without it, a built-in random generator is used.
-    CLAUDE_MODEL         optional. Default: claude-haiku-5-5
+    GEMINI_API_KEY       optional. Google Gemini (default model: gemini-helium, then gemini-4-hydrogen)
+    OPENAI_API_KEY       optional. ChatGPT / OpenAI API (default model: gpt-5-mini)
+    ANTHROPIC_API_KEY    optional. Claude (default model: claude-haiku-5-5)
+    AI_ORDER             optional. Which AI to try first. Default: gemini,openai,anthropic
+    GEMINI_MODEL / OPENAI_MODEL / CLAUDE_MODEL   optional. Use another model name
+    RECIPE_JSON          optional. A recipe you pasted yourself (from any free chat app)
     TELEGRAM_BOT_TOKEN   where to send the finished video
     TELEGRAM_CHAT_ID     your Telegram chat id
+With no AI key at all, a built-in random generator invents the recipe.
 Needs FFmpeg installed (ffmpeg + ffprobe on PATH).
 """
 import ast
@@ -49,7 +53,8 @@ OUT_DIR = os.path.join(BASE_DIR, "output")
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE", "ffprobe")
-KINDS = ["tower_race", "circle_burst", "press_burst"]
+KINDS = ["neon_tower", "tower_race", "circle_burst", "press_burst"]
+ROTATION = ["neon_tower", "circle_burst", "press_burst"]   # the daily order
 SCALES = {
     "pentatonic": [0, 2, 4, 7, 9],
     "major": [0, 2, 4, 5, 7, 9, 11],
@@ -211,9 +216,9 @@ class Formula:
             if o is ast.Mod:
                 return a % b
             if o is ast.Pow:
-                if abs(b) > 8:
+                if abs(b) > 80:
                     raise ValueError("exponent too big in %r" % self.text)
-                return a ** b
+                return float(a) ** b
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUNCS and not n.keywords:
             return _FUNCS[n.func.id](*[self._ev(a, env) for a in n.args])
         raise ValueError("not allowed in formula %r" % self.text)
@@ -241,6 +246,8 @@ class Formula:
 
 
 S_HP = [dict(i=i, F=F) for F in (6, 10, 14) for i in (1, 3, F)]
+S_HP_NEON = [dict(i=i, F=F) for F in (15, 25) for i in (1, 8, F)]
+S_STEP = [dict(p=p, k=k) for p in (1.0, 1e6, 1e17) for k in (1, 10, 22)]
 S_SPAWN = [dict(t=t) for t in (0, 5, 20, 50)]
 S_DMG = [dict(v=v) for v in (0, 3, 10, 30)]
 S_WEIGHT = [dict(n=n) for n in (0, 5, 40, 200)]
@@ -257,7 +264,31 @@ WORDS_A = ["Cosmic", "Neon", "Golden", "Electric", "Sugar", "Turbo", "Hyper", "C
 WORDS_B = ["Pop", "Rush", "Storm", "Burst", "Crush", "Meltdown", "Bloom", "Frenzy", "Drop", "Surge"]
 
 
+NEON_COLORS = [(("LIME", "#37ff5f"), ("ORANGE", "#ff7314")), (("CYAN", "#00e5ff"), ("MAGENTA", "#ff3df2")),
+               (("GOLD", "#ffd23f"), ("VIOLET", "#b36bff")), (("MINT", "#4dffb8"), ("RED", "#ff4d4d"))]
+NEON_RULES = [(("\u00f72 Power", 1e17, "p/2"), ("\u00d73 Power", 1e6, "p*3")),
+              (("\u00f73 Power", 1e18, "p/3"), ("\u00d72 Power", 1e5, "p*2")),
+              (("-30% Power", 1e16, "p*0.7"), ("+80% Power", 1e6, "p*1.8")),
+              (("\u00f71.5 Power", 1e15, "p/1.5"), ("\u00d72.5 Power", 1e6, "p*2.5"))]
+NEON_HP = ["100*5.5**(i-1)", "60*6**(i-1)", "150*5**(i-1)", "80*5.8**(i-1)"]
+
+
+def neon_fallback(rng):
+    (ln, lc), (rn, rc_) = rng.choice(NEON_COLORS)
+    (ll, lp, ls), (rl, rp, rs) = rng.choice(NEON_RULES)
+    return {"title": "%s Power vs %s Power" % (ll.replace(" Power", ""), rl.replace(" Power", "")),
+            "caption": "Which tower breaks all the floors first? The maths decides!",
+            "hashtags": ["#satisfying", "#asmr", "#physics", "#math", "#shorts"],
+            "floors": rng.choice([19, 21, 23, 25]), "balls": 200, "seconds": rng.choice([38, 42, 46]),
+            "winner": rng.choice(["left", "right"]), "closeness": rng.choice([0.05, 0.07, 0.1]),
+            "hp": rng.choice(NEON_HP),
+            "left": {"name": ln, "color": lc, "label": ll, "power0": lp, "step": ls},
+            "right": {"name": rn, "color": rc_, "label": rl, "power0": rp, "step": rs}}
+
+
 def fallback_recipe(kind, rng):
+    if kind == "neon_tower":
+        return neon_fallback(rng)
     th = rng.choice(THEMES)
     name = "%s %s" % (rng.choice(WORDS_A), rng.choice(WORDS_B))
     common = {"caption": "Watch the math play out!", "hashtags": ["#satisfying", "#asmr", "#oddlysatisfying", "#simulation", "#fyp", "#shorts"],
@@ -308,7 +339,29 @@ def clean_recipe(kind, raw, rng):
         "gravity": num(raw.get("gravity"), 1500, 600, 2400),
         "tscale": 1.0,
     }
-    if kind == "tower_race":
+    if kind == "neon_tower":
+        rc["floors"] = int(num(raw.get("floors"), 23, 15, 25))
+        rc["balls"] = int(num(raw.get("balls"), 200, 120, 260))
+        rc["radius"] = 5
+        rc["seconds"] = num(raw.get("seconds"), 40, 30, 50)
+        rc["closeness"] = num(raw.get("closeness"), 0.07, 0.04, 0.2)
+        rc["winner"] = raw.get("winner") if raw.get("winner") in ("left", "right") else rng.choice(["left", "right"])
+        rc["hp"] = Formula(raw.get("hp") or "100*5.5**(i-1)").check(S_HP_NEON)
+        defaults = {"left": ("LIME", "#37ff5f", "\u00f72 Power", 1e17, "p/2"), "right": ("ORANGE", "#ff7314", "\u00d73 Power", 1e6, "p*3")}
+        for side, (dn, dc, dl, dp, ds) in defaults.items():
+            s_ = raw.get(side) if isinstance(raw.get(side), dict) else {}
+            rc[side] = {
+                "name": str(s_.get("name") or dn).strip().upper()[:8],
+                "color": hex2rgb(s_.get("color") if valid_hex(s_.get("color")) else dc),
+                "label": str(s_.get("label") or dl).strip()[:16],
+                "power0": num(s_.get("power0"), dp, 1, 1e24),
+                "step": Formula(s_.get("step") or ds).check(S_STEP),
+            }
+        if rc["left"]["color"] == rc["right"]["color"]:
+            rc["right"]["color"] = hex2rgb(defaults["right"][1])
+        rc["target"] = rc["seconds"]
+        rc["max_seconds"] = 60.0
+    elif kind == "tower_race":
         rc["radius"] = num(raw.get("ball_radius"), 15, 12, 17)
         rc["floors"] = int(num(raw.get("floors"), 10, 6, 14))
         rc["damage"] = Formula(raw.get("damage") or "v*0.8").check(S_DMG)
@@ -343,19 +396,29 @@ def history_lines(history, n=20):
     return "\n".join(out) or "(none yet)"
 
 
-def ask_claude(kind, history, last_error):
-    """Ask Claude for today's recipe. Returns a dict, or None if no key / the call failed."""
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        return None
-    model = os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5")
+def build_prompt(kind, history, last_error=None):
+    """The text we send to the AI (you can also paste it into a free chat app, see the guide)."""
     common = (
         'Return ONE JSON object only (no markdown). Keys: "title" (max 45 chars, catchy, about the math), "caption" (one fun sentence), '
         '"hashtags" (up to 6, include #satisfying #asmr), "scale" ("pentatonic"|"major"|"minor"), "root_hz" (200-440), '
         '"bg" (2 dark hex colors, top to bottom), "palette" (5 bright hex colors), "bounce" (0.3-0.8), "gravity" (900-2000), "ball_radius".\n'
         "Formulas are plain math text using only the listed variables, numbers, + - * / ** and sqrt log exp sin cos min max abs floor ceil round pi.\n"
     )
-    if kind == "tower_race":
+    if kind == "neon_tower":
+        task = (
+            "Design today's recipe for my neon 'D PHYSICS' tower race video. Two neon towers have many floors. Balls bounce inside the current floor; "
+            "every floor has HP and breaks when its HP is gone. Each tower has a POWER that changes by a rule after every floor (for example divide by 2, or multiply by 3). "
+            "The time a floor takes = floor HP / tower power, so the winner comes from the maths. Usually one tower starts with a HUGE power that shrinks, "
+            "and the other starts small and grows (a comeback story). Invent a NEW pair of rules every day. The engine fine-tunes one start power a little, "
+            "so the tower you choose as winner really wins, so do not worry about exact numbers.\n"
+            'Extra keys: "floors" (15-25 integer), "balls" (150-240), "seconds" (35-48: when the winner finishes), "winner" ("left" or "right"; vary it), '
+            '"closeness" (0.05-0.15: how much later the loser finishes, 0.05 = photo finish), "title" (max 30 chars, like "\u00f72 Power vs \u00d73 Power"), '
+            '"hp" (formula for the HP of floor i; variables i = floor number starting at 1, F = floors; about 100 at floor 1, growing fast, not above 1e21 at the last floor), '
+            '"left" and "right" = {"name" (max 8 letters, a color name like LIME), "color" (bright neon hex), "label" (short rule name like "\u00f72 Power"), '
+            '"power0" (start power, a number such as 1e17 or 1000000), "step" (formula for the NEXT power; variables p = current power, k = floors broken so far)}. '
+            "You may use the symbols \u00f7 and \u00d7 in text. Ignore bg, palette, ball_radius, bounce and gravity for this video.\n"
+        )
+    elif kind == "tower_race":
         task = (
             "Design today's recipe for a satisfying ASMR physics video: two towers race. Balls rain onto each tower. Every floor has hit points; "
             "at 0 HP it breaks and the balls fall to the next floor. The tower whose BOTTOM floor breaks first wins. Use a NEW mathematical idea "
@@ -377,21 +440,96 @@ def ask_claude(kind, history, last_error):
     prompt = common + task + "\nDo NOT repeat these earlier ideas:\n" + history_lines(history)
     if last_error:
         prompt += "\n\nYour previous answer failed with: %s\nFix it." % last_error
-    try:
-        r = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            json={"model": model, "max_tokens": 1200,
-                  "system": "You design recipes for satisfying physics-simulation videos. Reply with one JSON object only.",
-                  "messages": [{"role": "user", "content": prompt}]},
-            timeout=90)
-        r.raise_for_status()
-        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
-        m = re.search(r"\{.*\}", text, re.S)
-        return json.loads(m.group(0))
-    except Exception as e:
-        print("AI recipe failed (%s) - using the built-in generator." % e)
+    return prompt
+
+
+SYSTEM_TEXT = "You design recipes for satisfying physics-simulation videos. Reply with one JSON object only."
+
+
+def json_from(text):
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise ValueError("no JSON found in the AI answer")
+    return json.loads(m.group(0))
+
+
+def _call_gemini(prompt):
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
         return None
+    models = [m.strip() for m in (os.environ.get("GEMINI_MODEL") or "gemini-helium,gemini-4-hydrogen").split(",") if m.strip()]
+    last = None
+    for gm in models:
+        try:
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % gm,
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                json={"contents": [{"role": "user", "parts": [{"text": SYSTEM_TEXT + "\n\n" + prompt}]}],
+                      "generationConfig": {"responseMimeType": "application/json"}},
+                timeout=120)
+            r.raise_for_status()
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        except Exception as e:
+            last = e
+            print("Gemini model %s failed: %s" % (gm, e))
+    raise RuntimeError("all Gemini models failed: %s" % last)
+
+
+def _call_openai(prompt):
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("OPENAI_MODEL") or "gpt-5-mini"
+    r = requests.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        json={"model": model,
+              "messages": [{"role": "system", "content": SYSTEM_TEXT}, {"role": "user", "content": prompt}],
+              "response_format": {"type": "json_object"}},
+        timeout=120)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
+
+
+def _call_anthropic(prompt):
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("CLAUDE_MODEL") or "claude-haiku-5-5"
+    r = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        json={"model": model, "max_tokens": 1200, "system": SYSTEM_TEXT,
+              "messages": [{"role": "user", "content": prompt}]},
+        timeout=120)
+    r.raise_for_status()
+    return "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+
+
+PROVIDERS = {"gemini": _call_gemini, "openai": _call_openai, "anthropic": _call_anthropic}
+
+
+def ask_ai(kind, history, last_error):
+    """Try the AIs in order (AI_ORDER, default gemini,openai,anthropic). Only AIs that have a key are used.
+    Returns a recipe dict, or None if no AI worked (then the built-in generator is used)."""
+    order = (os.environ.get("AI_ORDER") or "gemini,openai,anthropic").lower().replace("claude", "anthropic").replace("chatgpt", "openai")
+    prompt = build_prompt(kind, history, last_error)
+    for name in [x.strip() for x in order.split(",") if x.strip()]:
+        fn = PROVIDERS.get(name)
+        if not fn:
+            continue
+        try:
+            text = fn(prompt)
+            if text is None:      # no key for this AI
+                continue
+            recipe = json_from(text)
+            print("Recipe made by: %s" % name)
+            return recipe
+        except Exception as e:
+            print("AI '%s' failed (%s)" % (name, e))
+    print("No AI recipe - using the built-in generator.")
+    return None
 
 
 # ----------------------------------------------------------------------------
@@ -590,16 +728,22 @@ class Audio:
 # Video writer: frames go straight into FFmpeg (no screen recording)
 # ----------------------------------------------------------------------------
 class Writer:
-    def __init__(self, path):
-        self.proc = subprocess.Popen(
-            [FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (OUT_W, OUT_H),
-             "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-             "-pix_fmt", "yuv420p", "-movflags", "+faststart", path], stdin=subprocess.PIPE)
+    def __init__(self, path, size=None, fps=None, crf=22, maxrate=None):
+        self.size = size or (OUT_W, OUT_H)
+        cmd = [FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % self.size,
+               "-r", str(fps or FPS), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf)]
+        if maxrate:
+            cmd += ["-maxrate", maxrate, "-bufsize", "%dM" % (2 * int(maxrate.rstrip("M")))]
+        cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", path]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     def write(self, img):
-        if img.size != (OUT_W, OUT_H):
-            img = img.resize((OUT_W, OUT_H), Image.BILINEAR)
+        if img.size != self.size:
+            img = img.resize(self.size, Image.BILINEAR)
         self.proc.stdin.write(img.tobytes())
+
+    def write_raw(self, data):
+        self.proc.stdin.write(data)
 
     def close(self):
         self.proc.stdin.close()
@@ -1049,14 +1193,26 @@ def run_cmd(cmd):
     return p.stdout
 
 
+def get_sim(kind):
+    if kind == "neon_tower":
+        import neon_tower          # your own tower code (needs pygame)
+        return neon_tower.NeonSim
+    return SIMS[kind]
+
+
 def render_video(rc, out_path):
-    cls = SIMS[rc["kind"]]
-    # pass 1: quick test run (no pictures) to see how long it takes, then rescale to ~the target length
-    info = cls(rc, draw=False).run()
-    rc["tscale"] = clamp(rc["target"] / max(info["duration"], 3.0), 0.2, 5.0)
+    cls = get_sim(rc["kind"])
+    if hasattr(cls, "prepare"):
+        # your tower: plan the maths and test-run it so the right tower wins and the length is right
+        info = cls.prepare(rc)
+    else:
+        # quick test run (no pictures) to see how long it takes, then rescale to ~the target length
+        info = cls(rc, draw=False).run()
+        rc["tscale"] = clamp(rc["target"] / max(info["duration"], 3.0), 0.2, 5.0)
     tmp_v, tmp_a = out_path + ".video.mp4", out_path + ".audio.wav"
-    audio = Audio(rc["seed"])
-    writer = Writer(tmp_v)
+    audio = cls.make_audio(rc) if hasattr(cls, "make_audio") else Audio(rc["seed"])
+    writer = Writer(tmp_v, size=(getattr(cls, "OUT_W", OUT_W), getattr(cls, "OUT_H", OUT_H)),
+                    fps=getattr(cls, "OUT_FPS", FPS), crf=getattr(cls, "CRF", 22), maxrate=getattr(cls, "MAXRATE", None))
     try:
         info = cls(rc, draw=True, writer=writer, audio=audio).run()
     finally:
@@ -1123,6 +1279,9 @@ def save_history(h):
 
 
 def formulas_text(rc):
+    if rc["kind"] == "neon_tower":
+        return "hp=%s | left %s: %s | right %s: %s | winner=%s" % (
+            rc["hp"].text, rc["left"]["label"], rc["left"]["step"].text, rc["right"]["label"], rc["right"]["step"].text, rc["winner"])
     if rc["kind"] == "tower_race":
         return "left hp=%s | right hp=%s | damage=%s | weight=%s" % (rc["left"]["hp"].text, rc["right"]["hp"].text, rc["damage"].text, rc["weight"].text)
     return "growth=%s tick=%.2f" % (rc["growth"].text, rc["tick"])
@@ -1133,7 +1292,7 @@ def formulas_text(rc):
 # ----------------------------------------------------------------------------
 def main():
     today = datetime.date.today()
-    kind = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in KINDS else KINDS[today.toordinal() % 3]
+    kind = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in KINDS else ROTATION[today.toordinal() % len(ROTATION)]
     history = load_history()
     seed = int(today.strftime("%Y%m%d"))
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -1142,7 +1301,13 @@ def main():
     for attempt in range(1, 5):
         try:
             rng = random.Random(seed + attempt)
-            raw = ask_claude(kind, history, last_error) if attempt <= 3 else None
+            raw = None
+            manual = os.environ.get("RECIPE_JSON", "").strip()
+            if manual and attempt == 1:
+                raw = json_from(manual)
+                print("Using the recipe you pasted.")
+            elif attempt <= 3:
+                raw = ask_ai(kind, history, last_error)
             if raw is None:
                 raw = fallback_recipe(kind, rng)
             rc = clean_recipe(kind, raw, rng)
