@@ -16,5 +16,11 @@
   "kind": "tower_race",
   "title": "Tower Race: Hyper Drop",
   "formulas": "left hp=3*i**2+10 | right hp=25*i | damage=v*0.8 | weight=0.12*n"
+ },
+ {
+  "date": "2026-12-27",
+  "kind": "neon_tower",
+  "title": "\u00f71.5 Power vs \u00d72.5 Power",
+  "formulas": "hp=80*5.8**(i-1) | left \u00f71.5 Power: p/1.5 | right \u00d72.5 Power: p*2.5 | winner=right"
  }
 ]
