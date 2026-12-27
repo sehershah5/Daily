@@ -12,6 +12,7 @@ on:
         default: auto
         options:
           - auto
+          - neon_tower
           - tower_race
           - circle_burst
           - press_burst
@@ -40,6 +41,7 @@ jobs:
         run: |
           ls -la
           test -f daily.py || { echo "ERROR: daily.py is missing from the main folder of the repository"; exit 1; }
+          test -f neon_tower.py || { echo "ERROR: neon_tower.py is missing from the main folder of the repository"; exit 1; }
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -52,7 +54,7 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - name: Install Python packages
-        run: pip install numpy "pillow>=10.1" requests python-dotenv
+        run: pip install numpy "pillow>=10.1" requests python-dotenv pygame
 
       - name: Make the video and send it to Telegram
         env:
@@ -65,6 +67,9 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          NEON_OUT: ${{ vars.NEON_OUT }}
+          NEON_FPS: ${{ vars.NEON_FPS }}
+          TARGET_SECONDS: ${{ vars.TARGET_SECONDS }}
           KIND: ${{ github.event.inputs.kind }}
           RECIPE_JSON: ${{ github.event.inputs.recipe }}
         run: python daily.py "$KIND"
