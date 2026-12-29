@@ -28,5 +28,11 @@
   "kind": "circle_burst",
   "title": "Circle: Electric Meltdown",
   "formulas": "growth=1+t*0.4 tick=0.40"
+ },
+ {
+  "date": "2026-12-29",
+  "kind": "press_burst",
+  "title": "Press Burst: Exponential Pressure Crush",
+  "formulas": "growth=min(38, round(sqrt(n*2) + exp(f*4.5))) tick=0.55"
  }
 ]
