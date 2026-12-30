@@ -19,6 +19,7 @@ With no AI key at all, a built-in random generator invents the recipe.
 Needs FFmpeg installed (ffmpeg + ffprobe on PATH).
 """
 import ast
+import colorsys
 import datetime
 import json
 import math
@@ -246,8 +247,9 @@ class Formula:
 
 
 S_HP = [dict(i=i, F=F) for F in (6, 10, 14) for i in (1, 3, F)]
-S_HP_NEON = [dict(i=i, F=F) for F in (15, 25) for i in (1, 8, F)]
-S_STEP = [dict(p=p, k=k) for p in (1.0, 1e6, 1e17) for k in (1, 10, 22)]
+S_HP_NEON = [dict(i=i, F=F) for F in (12, 20) for i in (1, 8, F)]
+S_QSTEP = [dict(q=q, k=k) for q in (0.5, 100.0, 1e6, 1e15) for k in (1, 10, 25)]
+S_NSTEP = [dict(n=n, k=k) for n in (1, 70, 150, 5000) for k in (1, 10, 25)]
 S_SPAWN = [dict(t=t) for t in (0, 5, 20, 50)]
 S_DMG = [dict(v=v) for v in (0, 3, 10, 30)]
 S_WEIGHT = [dict(n=n) for n in (0, 5, 40, 200)]
@@ -264,26 +266,36 @@ WORDS_A = ["Cosmic", "Neon", "Golden", "Electric", "Sugar", "Turbo", "Hyper", "C
 WORDS_B = ["Pop", "Rush", "Storm", "Burst", "Crush", "Meltdown", "Bloom", "Frenzy", "Drop", "Surge"]
 
 
-NEON_COLORS = [(("LIME", "#37ff5f"), ("ORANGE", "#ff7314")), (("CYAN", "#00e5ff"), ("MAGENTA", "#ff3df2")),
-               (("GOLD", "#ffd23f"), ("VIOLET", "#b36bff")), (("MINT", "#4dffb8"), ("RED", "#ff4d4d"))]
-NEON_RULES = [(("\u00f72 Power", 1e17, "p/2"), ("\u00d73 Power", 1e6, "p*3")),
-              (("\u00f73 Power", 1e18, "p/3"), ("\u00d72 Power", 1e5, "p*2")),
-              (("-30% Power", 1e16, "p*0.7"), ("+80% Power", 1e6, "p*1.8")),
-              (("\u00f71.5 Power", 1e15, "p/1.5"), ("\u00d72.5 Power", 1e6, "p*2.5"))]
-NEON_HP = ["100*5.5**(i-1)", "60*6**(i-1)", "150*5**(i-1)", "80*5.8**(i-1)"]
+NEON_PRESETS = [
+    # (comeback rule, sprinter rule, hp growth). The HP growth sits BETWEEN the two power multipliers.
+    dict(sprint=("\u00d73 Power/Floor", 150, "n", 100.0, "q*3"), come=("\u00d75 Power/Floor", 70, "n", 1.0, "q*5"), hp="1280*4**(i-1)"),
+    dict(sprint=("\u00d72 Power/Floor", 120, "n", 50.0, "q*2"), come=("\u00d74 Power/Floor", 60, "n", 1.0, "q*4"), hp="900*3**(i-1)"),
+    dict(sprint=("\u00d73 Power/Floor", 160, "n", 200.0, "q*3"), come=("\u00d76 Power/Floor", 50, "n", 1.0, "q*6"), hp="2000*4.5**(i-1)"),
+    dict(sprint=("\u00d72 Power/Floor", 140, "n", 80.0, "q*2"), come=("\u00d75 Power/Floor", 40, "n", 1.0, "q*5"), hp="1000*3.5**(i-1)"),
+]
+NEON_PAIRS = [(("BLUE", "#28afff"), ("CRIMSON", "#ff2d73")), (("CYAN", "#00e5ff"), ("MAGENTA", "#ff3df2")),
+              (("MINT", "#4dffb8"), ("VIOLET", "#b36bff")), (("TEAL", "#19d3c5"), ("PINK", "#ff5fa8"))]
+NEON_HOOKS = [("99% GUESS WRONG!", "WAIT FOR FLOOR %d!", "%s or %s? Comment first!"),
+              ("ONLY 1% GET IT RIGHT!", "WATCH THE FINAL FLOOR!", "%s or %s? Guess now!"),
+              ("THIS ENDS BY INCHES!", "WHO BREAKS FLOOR %d FIRST?", "%s or %s? Comment your pick!")]
 
 
 def neon_fallback(rng):
-    (ln, lc), (rn, rc_) = rng.choice(NEON_COLORS)
-    (ll, lp, ls), (rl, rp, rs) = rng.choice(NEON_RULES)
-    return {"title": "%s Power vs %s Power" % (ll.replace(" Power", ""), rl.replace(" Power", "")),
-            "caption": "Which tower breaks all the floors first? The maths decides!",
+    p = rng.choice(NEON_PRESETS)
+    (ln, lc), (rn, rc_) = rng.choice(NEON_PAIRS)
+    floors = 20
+    come_left = rng.random() < 0.5
+    sp, co = p["sprint"], p["come"]
+    mk = lambda name, col, r: {"name": name, "color": col, "rule": r[0], "balls0": r[1], "balls_step": r[2],
+                               "power0": r[3], "power_step": r[4]}
+    left, right = (mk(ln, lc, co), mk(rn, rc_, sp)) if come_left else (mk(ln, lc, sp), mk(rn, rc_, co))
+    badge, main, sub = rng.choice(NEON_HOOKS)
+    return {"title": "%s vs %s" % (left["rule"].split("/")[0], right["rule"].split("/")[0]),
+            "caption": "Which tower breaks all %d floors first? 100%% real math!" % floors,
             "hashtags": ["#satisfying", "#asmr", "#physics", "#math", "#shorts"],
-            "floors": rng.choice([19, 21, 23, 25]), "balls": 200, "seconds": rng.choice([38, 42, 46]),
-            "winner": rng.choice(["left", "right"]), "closeness": rng.choice([0.05, 0.07, 0.1]),
-            "hp": rng.choice(NEON_HP),
-            "left": {"name": ln, "color": lc, "label": ll, "power0": lp, "step": ls},
-            "right": {"name": rn, "color": rc_, "label": rl, "power0": rp, "step": rs}}
+            "hook": {"badge": badge, "main": main % floors if "%d" in main else main, "sub": sub % (ln, rn)},
+            "floors": floors, "hp": p["hp"], "seconds": rng.choice([52, 53, 54]), "margin": rng.choice([6.5, 7.5, 8.5]),
+            "winner": "left" if come_left else "right", "left": left, "right": right}
 
 
 def fallback_recipe(kind, rng):
@@ -340,27 +352,45 @@ def clean_recipe(kind, raw, rng):
         "tscale": 1.0,
     }
     if kind == "neon_tower":
-        rc["floors"] = int(num(raw.get("floors"), 23, 15, 25))
-        rc["balls"] = int(num(raw.get("balls"), 200, 120, 260))
-        rc["radius"] = 5
-        rc["seconds"] = num(raw.get("seconds"), 40, 30, 50)
-        rc["closeness"] = num(raw.get("closeness"), 0.07, 0.04, 0.2)
+        rc["floors"] = int(num(raw.get("floors"), 20, 12, 20))
+        rc["seconds"] = num(raw.get("seconds"), 53, 48, 56)
+        rc["margin"] = num(raw.get("margin"), 7.5, 5.0, 10.0)
         rc["winner"] = raw.get("winner") if raw.get("winner") in ("left", "right") else rng.choice(["left", "right"])
-        rc["hp"] = Formula(raw.get("hp") or "100*5.5**(i-1)").check(S_HP_NEON)
-        defaults = {"left": ("LIME", "#37ff5f", "\u00f72 Power", 1e17, "p/2"), "right": ("ORANGE", "#ff7314", "\u00d73 Power", 1e6, "p*3")}
-        for side, (dn, dc, dl, dp, ds) in defaults.items():
+        rc["hp"] = Formula(raw.get("hp") or "1280*4**(i-1)").check(S_HP_NEON)
+        h = raw.get("hook") if isinstance(raw.get("hook"), dict) else {}
+        rc["hook"] = {"badge": str(h.get("badge") or "99% GUESS WRONG!").upper()[:28],
+                      "main": str(h.get("main") or "WAIT FOR THE FINAL FLOOR!").upper()[:34],
+                      "sub": str(h.get("sub") or "Comment your pick first!")[:44]}
+        defaults = {"left": ("BLUE", "#28afff", "\u00d73 Power/Floor", 150, 100.0, "q*3"),
+                    "right": ("CRIMSON", "#ff2d73", "\u00d75 Power/Floor", 70, 1.0, "q*5")}
+        for side, (dn, dc, dr, db, dq, ds) in defaults.items():
             s_ = raw.get(side) if isinstance(raw.get(side), dict) else {}
+            col = s_.get("color") if valid_hex(s_.get("color")) else dc
+            r_, g_, b_ = [c / 255.0 for c in hex2rgb(col)]
+            hue, sat, val = colorsys.rgb_to_hsv(r_, g_, b_)
+            if sat > 0.35 and 0.04 <= hue <= 0.20:
+                raise ValueError("tower color %s is yellow/orange/gold. Gold is only for the winner. Use blue, cyan, "
+                                 "magenta, pink, green, mint or violet." % col)
+            n0 = int(num(s_.get("balls0"), db, 1, 2500))
             rc[side] = {
-                "name": str(s_.get("name") or dn).strip().upper()[:8],
-                "color": hex2rgb(s_.get("color") if valid_hex(s_.get("color")) else dc),
-                "label": str(s_.get("label") or dl).strip()[:16],
-                "power0": num(s_.get("power0"), dp, 1, 1e24),
-                "step": Formula(s_.get("step") or ds).check(S_STEP),
+                "name": str(s_.get("name") or dn).strip().upper()[:9],
+                "color": hex2rgb(col),
+                "rule": str(s_.get("rule") or dr).strip()[:34],
+                "balls0": n0,
+                "balls_step": Formula(s_.get("balls_step") or "n").check(S_NSTEP),
+                "power0": num(s_.get("power0"), dq, 0.05, 1e15),
+                "power_step": Formula(s_.get("power_step") or ds).check(S_QSTEP),
             }
+            # the balls rule must never go above 10,000 balls
+            n = float(n0)
+            for k in range(1, rc["floors"]):
+                n = rc[side]["balls_step"](n=n, k=k)
+                if n > 2500.5:
+                    raise ValueError("the %s tower would have more than 2,500 balls (floor %d). Keep ball counts under 2,500." % (side, k + 1))
         if rc["left"]["color"] == rc["right"]["color"]:
-            rc["right"]["color"] = hex2rgb(defaults["right"][1])
+            raise ValueError("the two towers need different colors")
         rc["target"] = rc["seconds"]
-        rc["max_seconds"] = 60.0
+        rc["max_seconds"] = 80.0
     elif kind == "tower_race":
         rc["radius"] = num(raw.get("ball_radius"), 15, 12, 17)
         rc["floors"] = int(num(raw.get("floors"), 10, 6, 14))
@@ -406,17 +436,27 @@ def build_prompt(kind, history, last_error=None):
     )
     if kind == "neon_tower":
         task = (
-            "Design today's recipe for my neon 'D PHYSICS' tower race video. Two neon towers have many floors. Balls bounce inside the current floor; "
-            "every floor has HP and breaks when its HP is gone. Each tower has a POWER that changes by a rule after every floor (for example divide by 2, or multiply by 3). "
-            "The time a floor takes = floor HP / tower power, so the winner comes from the maths. Usually one tower starts with a HUGE power that shrinks, "
-            "and the other starts small and grows (a comeback story). Invent a NEW pair of rules every day. The engine fine-tunes one start power a little, "
-            "so the tower you choose as winner really wins, so do not worry about exact numbers.\n"
-            'Extra keys: "floors" (15-25 integer), "balls" (150-240), "seconds" (35-48: when the winner finishes), "winner" ("left" or "right"; vary it), '
-            '"closeness" (0.05-0.15: how much later the loser finishes, 0.05 = photo finish), "title" (max 30 chars, like "\u00f72 Power vs \u00d73 Power"), '
-            '"hp" (formula for the HP of floor i; variables i = floor number starting at 1, F = floors; about 100 at floor 1, growing fast, not above 1e21 at the last floor), '
-            '"left" and "right" = {"name" (max 8 letters, a color name like LIME), "color" (bright neon hex), "label" (short rule name like "\u00f72 Power"), '
-            '"power0" (start power, a number such as 1e17 or 1000000), "step" (formula for the NEXT power; variables p = current power, k = floors broken so far)}. '
-            "You may use the symbols \u00f7 and \u00d7 in text. Ignore bg, palette, ball_radius, bounce and gravity for this video.\n"
+            "Design today's recipe for my 100% real-math 'D PHYSICS' two-tower race (20 floors). Balls bounce inside the active floor. Every floor has HP and breaks ONLY when "
+            "floor_hp -= hits * per_ball_power reaches 0. Time to break a floor = HP / (balls * power per ball * 1.5 hits per second per ball). No fake timers.\n"
+            "BLUEPRINT RULES: (1) One tower is the SPRINTER: fast start, every floor slower than the last, because its growth per floor is SMALLER than the HP growth. "
+            "(2) The other tower is the COMEBACK: starts weak (often with fewer balls), every floor faster than the last, because its growth per floor is BIGGER than the HP growth. "
+            "The HP growth per floor must sit BETWEEN the two growth numbers (example: HP x4 per floor between x3 and x5). (3) Photo finish: the winner breaks floor 20 and the loser "
+            "still has 5-10% HP left on floor 20. The engine fine-tunes the COMEBACK tower's start power by a tiny amount to make that happen, so choose simple numbers. "
+            "(4) Any 10-year-old must understand both rules in 2 seconds.\n"
+            "Approved rule types: power multiplier vs power multiplier (x3 vs x5, x2 vs x4); fixed balls vs multiplying balls (stay under 2500 balls, for example x1.4 balls per floor "
+            "from 1 ball); big start power dividing vs small start power multiplying (100 Billion /2 vs 1 Million x3); additive head start (+100 Million power per floor) vs multiplicative; "
+            "squares or cubes (scale the HP ladder so it still works); ball percentage rules (-10% balls per floor vs +34% per floor). No logs, no calculus, no ugly decimals.\n"
+            'Extra keys: "floors" (use 20), "seconds" (50-56: when the winner finishes), "winner" ("left" or "right"; vary it), "margin" (5-10), '
+            '"title" (like "\u00d73 Power vs \u00d75 Power"), '
+            '"hp" (formula for the HP of floor i; variables i = floor number from 1, F = floors; example 1280*4**(i-1); keep the last floor under 1e21), '
+            '"hook" = {"badge" (max 24 chars, e.g. 99% GUESS WRONG!), "main" (max 26 chars, e.g. WAIT FOR FLOOR 20!), "sub" (max 40 chars, e.g. BLUE or CRIMSON? Comment first!)}, '
+            '"left" and "right" = {"name" (a color name, max 8 letters), "color" (bright neon hex; NEVER gold, yellow or orange; use blue, cyan, green, violet, magenta, red, pink), '
+            '"rule" (short text like "\u00d73 Power/Floor"), "balls0" (start balls), "balls_step" (formula for the NEXT ball count; variables n = balls now, k = floors broken; "n" = fixed), '
+            '"power0" (start power per ball per hit), "power_step" (formula for the NEXT power per ball; variables q = power now, k = floors broken; for example q*3)}.\n'
+            'Example that works: {"floors":20,"seconds":53,"winner":"right","margin":7,"hp":"1280*4**(i-1)",'
+            '"left":{"name":"BLUE","color":"#28afff","rule":"\u00d73 Power/Floor","balls0":150,"balls_step":"n","power0":100,"power_step":"q*3"},'
+            '"right":{"name":"CRIMSON","color":"#ff2d73","rule":"\u00d75 Power/Floor","balls0":70,"balls_step":"n","power0":1,"power_step":"q*5"}}. '
+            "Invent a NEW pair every day. Ignore bg, palette, ball_radius, bounce and gravity for this video.\n"
         )
     elif kind == "tower_race":
         task = (
@@ -1281,7 +1321,7 @@ def save_history(h):
 def formulas_text(rc):
     if rc["kind"] == "neon_tower":
         return "hp=%s | left %s: %s | right %s: %s | winner=%s" % (
-            rc["hp"].text, rc["left"]["label"], rc["left"]["step"].text, rc["right"]["label"], rc["right"]["step"].text, rc["winner"])
+            rc["hp"].text, rc["left"]["rule"], rc["left"]["power_step"].text, rc["right"]["rule"], rc["right"]["power_step"].text, rc["winner"])
     if rc["kind"] == "tower_race":
         return "left hp=%s | right hp=%s | damage=%s | weight=%s" % (rc["left"]["hp"].text, rc["right"]["hp"].text, rc["damage"].text, rc["weight"].text)
     return "growth=%s tick=%.2f" % (rc["growth"].text, rc["tick"])
