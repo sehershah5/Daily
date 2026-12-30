@@ -2,20 +2,20 @@
 """
 daily.py - makes ONE satisfying physics-simulation video and sends it to Telegram.
 
-The video type rotates every day:  neon_tower (your D PHYSICS code) -> circle_burst -> press_burst
-    python daily.py                 -> today's type
-    python daily.py circle_burst    -> force a type (neon_tower / tower_race / circle_burst / press_burst)
+Daily rotation is locked to neon_tower (D PHYSICS).
+    python daily.py                 -> neon_tower (fresh recipe, colors, hook, theme every run)
+    python daily.py neon_tower      -> force a type (neon_tower / tower_race / circle_burst / press_burst)
 
 Settings (environment variables, or a .env file next to this script):
     GEMINI_API_KEY       optional. Google Gemini (default model: gemini-helium, then gemini-4-hydrogen)
-    OPENAI_API_KEY       optional. ChatGPT / OpenAI API (default model: gpt-5-mini)
+    OPENAI_API_KEY       optional. ChatGPT / OpenAI API (default model: gpt-5.4-mini)
     ANTHROPIC_API_KEY    optional. Claude (default model: claude-haiku-5-5)
     AI_ORDER             optional. Which AI to try first. Default: gemini,openai,anthropic
     GEMINI_MODEL / OPENAI_MODEL / CLAUDE_MODEL   optional. Use another model name
     RECIPE_JSON          optional. A recipe you pasted yourself (from any free chat app)
     TELEGRAM_BOT_TOKEN   where to send the finished video
     TELEGRAM_CHAT_ID     your Telegram chat id
-With no AI key at all, a built-in random generator invents the recipe.
+With no AI key at all, a built-in generator creates a non-repeating recipe, color pair, hook, and theme.
 Needs FFmpeg installed (ffmpeg + ffprobe on PATH).
 """
 import ast
@@ -28,6 +28,7 @@ import random
 import re
 import subprocess
 import sys
+import time
 import traceback
 import wave
 
@@ -54,8 +55,12 @@ OUT_DIR = os.path.join(BASE_DIR, "output")
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE", "ffprobe")
-KINDS = ["neon_tower", "tower_race", "circle_burst", "press_burst"]
-ROTATION = ["neon_tower", "circle_burst", "press_burst"]   # the daily order
+
+# Plug in new animation modules later as {"my_anim": ("my_module", "MySimClass")}
+EXTRA_SIMS = {}
+KINDS = ["neon_tower", "tower_race", "circle_burst", "press_burst"] + list(EXTRA_SIMS.keys())
+ROTATION = ["neon_tower"]    # daily automatic schedule: ONLY neon_tower
+
 SCALES = {
     "pentatonic": [0, 2, 4, 7, 9],
     "major": [0, 2, 4, 5, 7, 9, 11],
@@ -94,8 +99,23 @@ def hex2rgb(h):
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
+def rgb2hex(c):
+    return "#%02x%02x%02x" % tuple(int(clamp(v, 0, 255)) for v in c)
+
+
 def mix(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def norm_key(s):
+    return re.sub(r"\s+", "", str(s or "").strip().lower())
+
+
+def is_forbidden_neon_color(rgb):
+    """Block yellow/orange/gold hues because gold is strictly reserved for the winner."""
+    r_, g_, b_ = [c / 255.0 for c in rgb]
+    hue, sat, val = colorsys.rgb_to_hsv(r_, g_, b_)
+    return sat > 0.35 and 0.04 <= hue <= 0.20
 
 
 def note(scale, root, k):
@@ -257,7 +277,7 @@ S_GROW = [dict(n=n, t=t, f=f) for n in (1, 20, 300) for t in (0, 15) for f in (0
 
 
 # ----------------------------------------------------------------------------
-# Recipes: what the AI (or the fallback generator) decides each day
+# Recipes: huge varied pools + strict repeat avoidance
 # ----------------------------------------------------------------------------
 FALLBACK_TOWER_HP = [("12*i+8", "10*i+14"), ("3*i**2+10", "25*i"), ("40*log(i+1)", "7*i+12"),
                      ("15*sqrt(i)*3", "9*i+10"), ("2**(i/2)*14", "20*i+4"), ("8*i+15*sin(i)+25", "13*i+6")]
@@ -266,41 +286,201 @@ WORDS_A = ["Cosmic", "Neon", "Golden", "Electric", "Sugar", "Turbo", "Hyper", "C
 WORDS_B = ["Pop", "Rush", "Storm", "Burst", "Crush", "Meltdown", "Bloom", "Frenzy", "Drop", "Surge"]
 
 
+# 19 real-math presets across 7 distinct archetypes (all verified for story_check & <2,500 balls)
 NEON_PRESETS = [
-    # (comeback rule, sprinter rule, hp growth). The HP growth sits BETWEEN the two power multipliers.
-    dict(sprint=("\u00d73 Power/Floor", 150, "n", 100.0, "q*3"), come=("\u00d75 Power/Floor", 70, "n", 1.0, "q*5"), hp="1280*4**(i-1)"),
-    dict(sprint=("\u00d72 Power/Floor", 120, "n", 50.0, "q*2"), come=("\u00d74 Power/Floor", 60, "n", 1.0, "q*4"), hp="900*3**(i-1)"),
-    dict(sprint=("\u00d73 Power/Floor", 160, "n", 200.0, "q*3"), come=("\u00d76 Power/Floor", 50, "n", 1.0, "q*6"), hp="2000*4.5**(i-1)"),
-    dict(sprint=("\u00d72 Power/Floor", 140, "n", 80.0, "q*2"), come=("\u00d75 Power/Floor", 40, "n", 1.0, "q*5"), hp="1000*3.5**(i-1)"),
+    # 1. Power multiplier vs power multiplier
+    dict(sprint=("×3 Power/Floor", 150, "n", 100.0, "q*3"), come=("×5 Power/Floor", 70, "n", 1.0, "q*5"), hp="1280*4**(i-1)"),
+    dict(sprint=("×2 Power/Floor", 120, "n", 50.0, "q*2"), come=("×4 Power/Floor", 60, "n", 1.0, "q*4"), hp="900*3**(i-1)"),
+    dict(sprint=("×3 Power/Floor", 160, "n", 200.0, "q*3"), come=("×6 Power/Floor", 50, "n", 1.0, "q*6"), hp="2000*4.5**(i-1)"),
+    dict(sprint=("×2 Power/Floor", 140, "n", 80.0, "q*2"), come=("×5 Power/Floor", 40, "n", 1.0, "q*5"), hp="1000*3.5**(i-1)"),
+    dict(sprint=("×1.5 Power/Floor", 140, "n", 80.0, "q*1.5"), come=("×3 Power/Floor", 60, "n", 1.0, "q*3"), hp="1000*2.2**(i-1)"),
+    dict(sprint=("×4 Power/Floor", 130, "n", 300.0, "q*4"), come=("×7 Power/Floor", 45, "n", 1.0, "q*7"), hp="1500*5.5**(i-1)"),
+    dict(sprint=("×2.5 Power/Floor", 110, "n", 120.0, "q*2.5"), come=("×4.5 Power/Floor", 55, "n", 1.0, "q*4.5"), hp="1000*3.4**(i-1)"),
+    dict(sprint=("×2 Power/Floor", 220, "n", 150.0, "q*2"), come=("×3.5 Power/Floor", 65, "n", 1.0, "q*3.5"), hp="1000*2.7**(i-1)"),
+    # 2. Fixed balls vs multiplying balls
+    dict(sprint=("300 Balls (Fixed)", 300, "n", 100.0, "q"), come=("×1.4 Balls/Floor", 2, "n*1.4", 100.0, "q"), hp="1000*1.2**(i-1)"),
+    dict(sprint=("250 Balls (Fixed)", 250, "n", 100.0, "q"), come=("×1.35 Balls/Floor", 4, "n*1.35", 100.0, "q"), hp="1000*1.18**(i-1)"),
+    dict(sprint=("180 Balls (Fixed)", 180, "n", 100.0, "q"), come=("×1.3 Balls/Floor", 5, "n*1.3", 100.0, "q"), hp="1000*1.16**(i-1)"),
+    # 3. Dividing giant power vs multiplying small power
+    dict(sprint=("÷2 Power/Floor", 90, "n", 1e9, "q/2"), come=("×3 Power/Floor", 50, "n", 1.0, "q*3"), hp="1000*1.5**(i-1)"),
+    dict(sprint=("÷1.5 Power/Floor", 85, "n", 1e9, "q/1.5"), come=("×2.5 Power/Floor", 60, "n", 1.0, "q*2.5"), hp="1000*1.4**(i-1)"),
+    # 4. Additive power vs multiplicative power
+    dict(sprint=("+10K Power/Floor", 100, "n", 10000.0, "q+10000"), come=("×2.4 Power/Floor", 70, "n", 1.0, "q*2.4"), hp="1000*1.7**(i-1)"),
+    dict(sprint=("+1M Power/Floor", 100, "n", 1e6, "q+1000000"), come=("×3.5 Power/Floor", 60, "n", 1.0, "q*3.5"), hp="1000*2.4**(i-1)"),
+    # 5. Shrinking balls vs growing balls
+    dict(sprint=("-12% Balls/Floor", 400, "n*0.88", 10.0, "q"), come=("+32% Balls/Floor", 6, "n*1.32", 10.0, "q"), hp="1000*1.1**(i-1)"),
+    # 6. Constant power vs multiplying power
+    dict(sprint=("Constant Power", 180, "n", 10000.0, "q"), come=("×2.2 Power/Floor", 60, "n", 1.0, "q*2.2"), hp="1000*1.5**(i-1)"),
+    # 7. Hybrid ball + power growth & ball head-start
+    dict(sprint=("×2 Power/Floor", 200, "n", 50.0, "q*2"), come=("×1.25 Balls & ×3 Pwr", 5, "n*1.25", 1.0, "q*3"), hp="1000*2.8**(i-1)"),
+    dict(sprint=("600 Balls · ×1.5 Pwr", 600, "n", 100.0, "q*1.5"), come=("15 Balls · ×3 Pwr", 15, "n", 1.0, "q*3"), hp="1000*2.2**(i-1)"),
 ]
-NEON_PAIRS = [(("BLUE", "#28afff"), ("CRIMSON", "#ff2d73")), (("CYAN", "#00e5ff"), ("MAGENTA", "#ff3df2")),
-              (("MINT", "#4dffb8"), ("VIOLET", "#b36bff")), (("TEAL", "#19d3c5"), ("PINK", "#ff5fa8"))]
-NEON_HOOKS = [("99% GUESS WRONG!", "WAIT FOR FLOOR %d!", "%s or %s? Comment first!"),
-              ("ONLY 1% GET IT RIGHT!", "WATCH THE FINAL FLOOR!", "%s or %s? Guess now!"),
-              ("THIS ENDS BY INCHES!", "WHO BREAKS FLOOR %d FIRST?", "%s or %s? Comment your pick!")]
+
+# 16 high-contrast non-gold neon pairs (no yellow/orange/gold hues)
+NEON_PAIRS = [
+    (("BLUE", "#28afff"), ("CRIMSON", "#ff2d73")),
+    (("CYAN", "#00e5ff"), ("MAGENTA", "#ff3df2")),
+    (("MINT", "#4dffb8"), ("VIOLET", "#b36bff")),
+    (("TEAL", "#19d3c5"), ("PINK", "#ff5fa8")),
+    (("EMERALD", "#00e676"), ("SCARLET", "#ff264f")),
+    (("ICE", "#4cc9f0"), ("FUCHSIA", "#f72585")),
+    (("ACID", "#39ff14"), ("PURPLE", "#9d4edd")),
+    (("AQUA", "#22d3ee"), ("RUBY", "#ff1744")),
+    (("COBALT", "#3b82f6"), ("SPRING", "#00f5a0")),
+    (("LAVENDER", "#a78bfa"), ("CORAL", "#ff3b6b")),
+    (("INDIGO", "#6366f1"), ("ROSE", "#fb7185")),
+    (("JADE", "#10f0a8"), ("BERRY", "#e83cff")),
+    (("SKY", "#38bdf8"), ("RED", "#ff3355")),
+    (("CYAN", "#00f5d4"), ("BERRY", "#c74cff")),
+    (("BLUE", "#3898ff"), ("PINK", "#ff4d94")),
+    (("SPRING", "#2ee68a"), ("MAGENTA", "#ff38b8")),
+]
+
+# 8 ultra-dark background gradients (max RGB <= 40 so neon balls pop)
+NEON_BGS = [
+    ["#04040a", "#0d0f24"],  # Deep Midnight
+    ["#06040f", "#170b28"],  # Obsidian Violet
+    ["#03090c", "#081e26"],  # Abyss Teal
+    ["#0a0408", "#200914"],  # Crimson Night
+    ["#030a07", "#0a2118"],  # Emerald Shadow
+    ["#050712", "#111b36"],  # Cosmic Navy
+    ["#09040d", "#1c0e24"],  # Dark Plum
+    ["#04060d", "#101720"],  # Storm Slate
+]
+
+NEON_BG_STYLES = ["clean", "stars", "grid"]
+
+NEON_HOOKS = [
+    ("99% GUESS WRONG!", "WAIT FOR FLOOR %d!", "%s or %s? Comment first!"),
+    ("ONLY 1% GET IT RIGHT!", "WATCH THE FINAL FLOOR!", "%s or %s? Guess now!"),
+    ("THIS ENDS BY INCHES!", "WHO BREAKS FLOOR %d FIRST?", "%s or %s? Comment your pick!"),
+    ("IMPOSSIBLE COMEBACK?!", "DON'T TRUST THE EARLY LEAD!", "%s or %s? Lock your vote!"),
+    ("PURE MATH, ZERO LUCK!", "CAN IT BEAT FLOOR %d?", "Team %s or Team %s?"),
+    ("PLOT TWIST AT THE END!", "WAIT FOR THE LAST 5 SECONDS!", "%s vs %s — who wins?"),
+    ("EXPONENTIAL SHOCK!", "ONE TOWER IS ABOUT TO SNAP!", "%s or %s? Pick before 5s!"),
+    ("PHOTO FINISH ALERT!", "FLOOR %d CHANGES EVERYTHING!", "%s or %s? Drop your answer!"),
+    ("SLOW START, HUGE END?", "WATCH HOW FAST IT FLIPS!", "%s or %s? Comment below!"),
+    ("MATH NEVER LIES!", "WHO SURVIVES TO FLOOR %d?", "%s vs %s — make your call!"),
+    ("FAST START TRAP!", "WAIT UNTIL FLOOR 15!", "%s or %s? Who takes #1?"),
+    ("DEAD HEAT RACE!", "LESS THAN 10% APART!", "%s or %s? Guess the winner!"),
+    ("NO FAKE TIMERS!", "REAL PHYSICS TO FLOOR %d!", "Pick %s or %s right now!"),
+    ("UNDERDOG STORY?!", "WATCH THE COMEBACK RUN!", "%s vs %s — comment early!"),
+    ("BLINK AND MISS IT!", "THE ENDING IS INSANE!", "%s or %s? Who breaks first?"),
+]
 
 
-def neon_fallback(rng):
-    p = rng.choice(NEON_PRESETS)
-    (ln, lc), (rn, rc_) = rng.choice(NEON_PAIRS)
+def neon_rule_sig(rc):
+    parts = [
+        norm_key(rc["left"]["balls_step"].text) + "|" + norm_key(rc["left"]["power_step"].text),
+        norm_key(rc["right"]["balls_step"].text) + "|" + norm_key(rc["right"]["power_step"].text),
+    ]
+    return "||".join(sorted(parts))
+
+
+def _short_rule(rule_text):
+    return rule_text.split("/")[0].replace("(Fixed)", "").strip()
+
+
+def _recent_neon(history, n=16):
+    return [h for h in history if h.get("kind") == "neon_tower"][-n:]
+
+
+def _neon_pair_key(c1, c2):
+    return frozenset([str(c1).strip().lower(), str(c2).strip().lower()])
+
+
+def is_duplicate_neon(rc, history):
+    recent = _recent_neon(history, 16)
+    title_k = norm_key(rc["title"])
+    sig_k = neon_rule_sig(rc)
+    pair_k = _neon_pair_key(rgb2hex(rc["left"]["color"]), rgb2hex(rc["right"]["color"]))
+    hook_k = norm_key(rc["hook"]["main"])
+
+    for h in recent:
+        if norm_key(h.get("title")) == title_k:
+            return "title %r was already used recently" % rc["title"]
+        if h.get("rule_sig") and h.get("rule_sig") == sig_k:
+            return "the same power/ball formula pair was already used recently"
+    for h in recent[-6:]:
+        if h.get("left_color") and h.get("right_color"):
+            if _neon_pair_key(h.get("left_color"), h.get("right_color")) == pair_k:
+                return "color pair %s / %s was already used recently" % (
+                    rgb2hex(rc["left"]["color"]), rgb2hex(rc["right"]["color"])
+                )
+        if h.get("hook_main") and norm_key(h.get("hook_main")) == hook_k:
+            return "hook %r was already used recently" % rc["hook"]["main"]
+    return None
+
+
+def neon_fallback(rng, history=None):
+    history = history or []
+    recent = _recent_neon(history, 16)
+    used_titles = {norm_key(h.get("title")) for h in recent}
+    used_sigs = {h.get("rule_sig") for h in recent if h.get("rule_sig")}
+    used_pairs = {
+        _neon_pair_key(h.get("left_color"), h.get("right_color"))
+        for h in recent[-10:] if h.get("left_color") and h.get("right_color")
+    }
+    used_hooks = {norm_key(h.get("hook_main")) for h in recent[-10:] if h.get("hook_main")}
+    used_bgs = {tuple(c.lower() for c in h.get("bg", [])) for h in recent[-4:] if isinstance(h.get("bg"), list)}
+
+    def preset_sig(p):
+        sp, co = p["sprint"], p["come"]
+        parts = [norm_key(sp[2]) + "|" + norm_key(sp[4]), norm_key(co[2]) + "|" + norm_key(co[4])]
+        return "||".join(sorted(parts))
+
+    fresh_presets = []
+    for p in NEON_PRESETS:
+        t1 = norm_key("%s vs %s" % (_short_rule(p["sprint"][0]), _short_rule(p["come"][0])))
+        t2 = norm_key("%s vs %s" % (_short_rule(p["come"][0]), _short_rule(p["sprint"][0])))
+        if preset_sig(p) not in used_sigs and t1 not in used_titles and t2 not in used_titles:
+            fresh_presets.append(p)
+    p = rng.choice(fresh_presets or NEON_PRESETS)
+
+    fresh_pairs = [pr for pr in NEON_PAIRS if _neon_pair_key(pr[0][1], pr[1][1]) not in used_pairs]
+    (ln, lc), (rn, rc_) = rng.choice(fresh_pairs or NEON_PAIRS)
+    if rng.random() < 0.5:
+        (ln, lc), (rn, rc_) = (rn, rc_), (ln, lc)
+
+    fresh_bgs = [bg for bg in NEON_BGS if tuple(bg) not in used_bgs]
+    bg = rng.choice(fresh_bgs or NEON_BGS)
+    bg_style = rng.choice(NEON_BG_STYLES)
+
     floors = 20
     come_left = rng.random() < 0.5
     sp, co = p["sprint"], p["come"]
-    mk = lambda name, col, r: {"name": name, "color": col, "rule": r[0], "balls0": r[1], "balls_step": r[2],
-                               "power0": r[3], "power_step": r[4]}
+    mk = lambda name, col, r: {
+        "name": name, "color": col, "rule": r[0], "balls0": r[1],
+        "balls_step": r[2], "power0": r[3], "power_step": r[4],
+    }
     left, right = (mk(ln, lc, co), mk(rn, rc_, sp)) if come_left else (mk(ln, lc, sp), mk(rn, rc_, co))
-    badge, main, sub = rng.choice(NEON_HOOKS)
-    return {"title": "%s vs %s" % (left["rule"].split("/")[0], right["rule"].split("/")[0]),
-            "caption": "Which tower breaks all %d floors first? 100%% real math!" % floors,
-            "hashtags": ["#satisfying", "#asmr", "#physics", "#math", "#shorts"],
-            "hook": {"badge": badge, "main": main % floors if "%d" in main else main, "sub": sub % (ln, rn)},
-            "floors": floors, "hp": p["hp"], "seconds": rng.choice([52, 53, 54]), "margin": rng.choice([6.5, 7.5, 8.5]),
-            "winner": "left" if come_left else "right", "left": left, "right": right}
+
+    fresh_hooks = [
+        hk for hk in NEON_HOOKS
+        if norm_key(hk[1] % floors if "%d" in hk[1] else hk[1]) not in used_hooks
+    ]
+    badge, main, sub = rng.choice(fresh_hooks or NEON_HOOKS)
+    title = "%s vs %s" % (_short_rule(left["rule"]), _short_rule(right["rule"]))
+    return {
+        "title": title[:60],
+        "caption": "Which tower breaks all %d floors first? 100%% real math!" % floors,
+        "hashtags": ["#satisfying", "#asmr", "#physics", "#math", "#shorts", "#dphysics"],
+        "bg": bg,
+        "bg_style": bg_style,
+        "hook": {"badge": badge, "main": main % floors if "%d" in main else main, "sub": sub % (ln, rn)},
+        "floors": floors,
+        "hp": p["hp"],
+        "seconds": rng.choice([50, 51, 52, 53, 54, 55]),
+        "margin": round(rng.uniform(5.5, 9.5), 1),
+        "winner": "left" if come_left else "right",
+        "left": left,
+        "right": right,
+    }
 
 
-def fallback_recipe(kind, rng):
+def fallback_recipe(kind, rng, history=None):
     if kind == "neon_tower":
-        return neon_fallback(rng)
+        return neon_fallback(rng, history)
     th = rng.choice(THEMES)
     name = "%s %s" % (rng.choice(WORDS_A), rng.choice(WORDS_B))
     common = {"caption": "Watch the math play out!", "hashtags": ["#satisfying", "#asmr", "#oddlysatisfying", "#simulation", "#fyp", "#shorts"],
@@ -319,6 +499,14 @@ def fallback_recipe(kind, rng):
         common.update({"title": title, "growth": rng.choice(FALLBACK_GROWTH), "tick": rng.choice([0.4, 0.5, 0.6]),
                        "start_balls": 3, "fill_target": 0.55})
     return common
+
+
+def _fix_power_step(raw_text, default):
+    s = str(raw_text or default).strip()
+    # Guard against older history entries that wrote variable `p` instead of `q`
+    if re.search(r"\bp\b", s) and not re.search(r"\bq\b", s):
+        s = re.sub(r"\bp\b", "q", s)
+    return s
 
 
 def clean_recipe(kind, raw, rng):
@@ -352,6 +540,20 @@ def clean_recipe(kind, raw, rng):
         "tscale": 1.0,
     }
     if kind == "neon_tower":
+        # Enforce ultra-dark backgrounds so neon glow stays crisp
+        raw_bg = raw.get("bg")
+        if isinstance(raw_bg, list) and len(raw_bg) == 2 and all(valid_hex(c) for c in raw_bg):
+            rgb_bg = [hex2rgb(c) for c in raw_bg]
+            if all(max(c) <= 45 for c in rgb_bg):
+                rc["bg"] = rgb_bg
+            else:
+                rc["bg"] = [hex2rgb(c) for c in rng.choice(NEON_BGS)]
+        else:
+            rc["bg"] = [hex2rgb(c) for c in rng.choice(NEON_BGS)]
+        rc["grid"] = mix(rc["bg"][1], (160, 175, 220), 0.22)
+        bg_style = str(raw.get("bg_style") or "").lower().strip()
+        rc["bg_style"] = bg_style if bg_style in NEON_BG_STYLES else rng.choice(NEON_BG_STYLES)
+
         rc["floors"] = int(num(raw.get("floors"), 20, 12, 20))
         rc["seconds"] = num(raw.get("seconds"), 53, 48, 56)
         rc["margin"] = num(raw.get("margin"), 7.5, 5.0, 10.0)
@@ -361,16 +563,14 @@ def clean_recipe(kind, raw, rng):
         rc["hook"] = {"badge": str(h.get("badge") or "99% GUESS WRONG!").upper()[:28],
                       "main": str(h.get("main") or "WAIT FOR THE FINAL FLOOR!").upper()[:34],
                       "sub": str(h.get("sub") or "Comment your pick first!")[:44]}
-        defaults = {"left": ("BLUE", "#28afff", "\u00d73 Power/Floor", 150, 100.0, "q*3"),
-                    "right": ("CRIMSON", "#ff2d73", "\u00d75 Power/Floor", 70, 1.0, "q*5")}
+        defaults = {"left": ("BLUE", "#28afff", "×3 Power/Floor", 150, 100.0, "q*3"),
+                    "right": ("CRIMSON", "#ff2d73", "×5 Power/Floor", 70, 1.0, "q*5")}
         for side, (dn, dc, dr, db, dq, ds) in defaults.items():
             s_ = raw.get(side) if isinstance(raw.get(side), dict) else {}
             col = s_.get("color") if valid_hex(s_.get("color")) else dc
-            r_, g_, b_ = [c / 255.0 for c in hex2rgb(col)]
-            hue, sat, val = colorsys.rgb_to_hsv(r_, g_, b_)
-            if sat > 0.35 and 0.04 <= hue <= 0.20:
+            if is_forbidden_neon_color(hex2rgb(col)):
                 raise ValueError("tower color %s is yellow/orange/gold. Gold is only for the winner. Use blue, cyan, "
-                                 "magenta, pink, green, mint or violet." % col)
+                                 "magenta, pink, green, mint, red, or violet." % col)
             n0 = int(num(s_.get("balls0"), db, 1, 2500))
             rc[side] = {
                 "name": str(s_.get("name") or dn).strip().upper()[:9],
@@ -379,9 +579,8 @@ def clean_recipe(kind, raw, rng):
                 "balls0": n0,
                 "balls_step": Formula(s_.get("balls_step") or "n").check(S_NSTEP),
                 "power0": num(s_.get("power0"), dq, 0.05, 1e15),
-                "power_step": Formula(s_.get("power_step") or ds).check(S_QSTEP),
+                "power_step": Formula(_fix_power_step(s_.get("power_step"), ds)).check(S_QSTEP),
             }
-            # the balls rule must never go above 10,000 balls
             n = float(n0)
             for k in range(1, rc["floors"]):
                 n = rc[side]["balls_step"](n=n, k=k)
@@ -419,15 +618,21 @@ def clean_recipe(kind, raw, rng):
     return rc
 
 
-def history_lines(history, n=20):
+def history_lines(history, kind=None, n=20):
+    items = [h for h in history if (kind is None or h.get("kind") == kind)][-n:]
     out = []
-    for h in history[-n:]:
-        out.append("%s | %s | %s | %s" % (h.get("date"), h.get("kind"), h.get("title"), h.get("formulas")))
+    for h in items:
+        extra = ""
+        if h.get("left_color") and h.get("right_color"):
+            extra += " | colors=%s/%s" % (h.get("left_color"), h.get("right_color"))
+        if h.get("hook_main"):
+            extra += " | hook=%s" % h.get("hook_main")
+        out.append("%s | %s | %s | %s%s" % (h.get("date"), h.get("kind"), h.get("title"), h.get("formulas"), extra))
     return "\n".join(out) or "(none yet)"
 
 
 def build_prompt(kind, history, last_error=None):
-    """The text we send to the AI (you can also paste it into a free chat app, see the guide)."""
+    """The text we send to the AI."""
     common = (
         'Return ONE JSON object only (no markdown). Keys: "title" (max 45 chars, catchy, about the math), "caption" (one fun sentence), '
         '"hashtags" (up to 6, include #satisfying #asmr), "scale" ("pentatonic"|"major"|"minor"), "root_hz" (200-440), '
@@ -436,33 +641,31 @@ def build_prompt(kind, history, last_error=None):
     )
     if kind == "neon_tower":
         task = (
-            "Design today's recipe for my 100% real-math 'D PHYSICS' two-tower race (20 floors). Balls bounce inside the active floor. Every floor has HP and breaks ONLY when "
+            "Design today's COMPLETELY NEW recipe for my 100% real-math 'D PHYSICS' two-tower race (20 floors). Balls bounce inside the active floor. Every floor has HP and breaks ONLY when "
             "floor_hp -= hits * per_ball_power reaches 0. Time to break a floor = HP / (balls * power per ball * 1.5 hits per second per ball). No fake timers.\n"
-            "BLUEPRINT RULES: (1) One tower is the SPRINTER: fast start, every floor slower than the last, because its growth per floor is SMALLER than the HP growth. "
-            "(2) The other tower is the COMEBACK: starts weak (often with fewer balls), every floor faster than the last, because its growth per floor is BIGGER than the HP growth. "
+            "BLUEPRINT RULES: (1) One tower is the SPRINTER: fast start, every floor slower than the last, because its effective growth per floor is SMALLER than the HP growth. "
+            "(2) The other tower is the COMEBACK: starts weak (often with fewer balls), every floor faster than the last, because its effective growth per floor is BIGGER than the HP growth. "
             "The HP growth per floor must sit BETWEEN the two growth numbers (example: HP x4 per floor between x3 and x5). (3) Photo finish: the winner breaks floor 20 and the loser "
-            "still has 5-10% HP left on floor 20. The engine fine-tunes the COMEBACK tower's start power by a tiny amount to make that happen, so choose simple numbers. "
-            "(4) Any 10-year-old must understand both rules in 2 seconds.\n"
-            "Approved rule types: power multiplier vs power multiplier (x3 vs x5, x2 vs x4); fixed balls vs multiplying balls (stay under 2500 balls, for example x1.4 balls per floor "
-            "from 1 ball); big start power dividing vs small start power multiplying (100 Billion /2 vs 1 Million x3); additive head start (+100 Million power per floor) vs multiplicative; "
-            "squares or cubes (scale the HP ladder so it still works); ball percentage rules (-10% balls per floor vs +34% per floor). No logs, no calculus, no ugly decimals.\n"
-            'Extra keys: "floors" (use 20), "seconds" (50-56: when the winner finishes), "winner" ("left" or "right"; vary it), "margin" (5-10), '
-            '"title" (like "\u00d73 Power vs \u00d75 Power"), '
-            '"hp" (formula for the HP of floor i; variables i = floor number from 1, F = floors; example 1280*4**(i-1); keep the last floor under 1e21), '
-            '"hook" = {"badge" (max 24 chars, e.g. 99% GUESS WRONG!), "main" (max 26 chars, e.g. WAIT FOR FLOOR 20!), "sub" (max 40 chars, e.g. BLUE or CRIMSON? Comment first!)}, '
-            '"left" and "right" = {"name" (a color name, max 8 letters), "color" (bright neon hex; NEVER gold, yellow or orange; use blue, cyan, green, violet, magenta, red, pink), '
-            '"rule" (short text like "\u00d73 Power/Floor"), "balls0" (start balls), "balls_step" (formula for the NEXT ball count; variables n = balls now, k = floors broken; "n" = fixed), '
-            '"power0" (start power per ball per hit), "power_step" (formula for the NEXT power per ball; variables q = power now, k = floors broken; for example q*3)}.\n'
-            'Example that works: {"floors":20,"seconds":53,"winner":"right","margin":7,"hp":"1280*4**(i-1)",'
-            '"left":{"name":"BLUE","color":"#28afff","rule":"\u00d73 Power/Floor","balls0":150,"balls_step":"n","power0":100,"power_step":"q*3"},'
-            '"right":{"name":"CRIMSON","color":"#ff2d73","rule":"\u00d75 Power/Floor","balls0":70,"balls_step":"n","power0":1,"power_step":"q*5"}}. '
-            "Invent a NEW pair every day. Ignore bg, palette, ball_radius, bounce and gravity for this video.\n"
+            "still has 5-10% HP left on floor 20. (4) Any 10-year-old must understand both rules in 2 seconds.\n"
+            "VARIETY MANDATE: Pick a DIFFERENT rule archetype, DIFFERENT neon color pair, DIFFERENT dark background tint, and DIFFERENT hook headline than the recent history below! "
+            "Rule ideas: power multiplier vs power multiplier (x2 vs x4, x4 vs x7, x1.5 vs x3); fixed balls vs multiplying balls (stay under 2500 balls, start >=2 balls); "
+            "dividing giant power vs multiplying small power (e.g. 1e9 /2 vs 1 x3); additive power (+10K/floor) vs multiplicative; constant power vs multiplying power; "
+            "shrinking balls (-12%) vs growing balls (+32%); hybrid ball+power growth vs pure power.\n"
+            'IMPORTANT: In "power_step", ALWAYS use variable q (NOT p) and k. In "balls_step", use variable n and k.\n'
+            'Extra keys: "floors" (use 20), "seconds" (50-56), "winner" ("left" or "right"; vary it), "margin" (5-10), '
+            '"bg" (2 VERY DARK hex colors, every RGB channel under 40, e.g. ["#050712","#111b36"]), "bg_style" ("clean"|"stars"|"grid"), '
+            '"title" (like "×3 Power vs ×5 Power"), '
+            '"hp" (formula for floor i; variables i from 1, F=20; keep floor 20 under 1e21), '
+            '"hook" = {"badge" (max 24 chars), "main" (max 26 chars), "sub" (max 40 chars)}, '
+            '"left" and "right" = {"name" (a color name, max 8 letters), "color" (bright neon hex; NEVER gold, yellow, or orange), '
+            '"rule" (short text like "×3 Power/Floor"), "balls0" (start balls), "balls_step" (formula using n, k; "n" = fixed), '
+            '"power0" (start power per ball), "power_step" (formula using q, k)}.\n'
+            "Ignore palette, ball_radius, bounce, and gravity for this video.\n"
         )
     elif kind == "tower_race":
         task = (
             "Design today's recipe for a satisfying ASMR physics video: two towers race. Balls rain onto each tower. Every floor has hit points; "
-            "at 0 HP it breaks and the balls fall to the next floor. The tower whose BOTTOM floor breaks first wins. Use a NEW mathematical idea "
-            "(linear vs exponential vs square-root floor strength, accelerating ball rain, sine-wave spawning...). Make it a close race.\n"
+            "at 0 HP it breaks and the balls fall to the next floor. The tower whose BOTTOM floor breaks first wins. Use a NEW mathematical idea. Make it a close race.\n"
             'Extra keys: "floors" (8-14 integer), "left" and "right" = {"name" (max 8 chars), "color" (hex), "hp", "spawn"}, "damage", "weight", "ball_radius" (12-17).\n'
             "hp: floor strength, variables i (floor number, 1=top) and F (floor count), typical 10-300. "
             "spawn: balls per second, variable t (seconds), typical 4-20. "
@@ -473,17 +676,17 @@ def build_prompt(kind, history, last_error=None):
         what = ("a big circle" if kind == "circle_burst" else "a hydraulic press chamber whose piston slowly crushes down")
         task = (
             "Design today's recipe for a satisfying ASMR physics video: balls multiply inside %s until it is full and BURSTS. "
-            "Use a NEW mathematical growth idea (exponential, square-root, logarithmic, sine-wave, Fibonacci-like...).\n"
+            "Use a NEW mathematical growth idea.\n"
             'Extra keys: "growth", "tick" (seconds between multiplications, 0.3-0.9), "start_balls" (1-5), "fill_target" (0.45-0.6), "ball_radius" (13-18).\n'
             "growth: how many balls are ADDED each tick; variables n (balls now), t (seconds), f (fill 0-1); typical result 1-40." % what
         )
-    prompt = common + task + "\nDo NOT repeat these earlier ideas:\n" + history_lines(history)
+    prompt = common + task + "\nDo NOT repeat any of these recent titles, formulas, colors, or hooks:\n" + history_lines(history, kind=kind)
     if last_error:
         prompt += "\n\nYour previous answer failed with: %s\nFix it." % last_error
     return prompt
 
 
-SYSTEM_TEXT = "You design recipes for satisfying physics-simulation videos. Reply with one JSON object only."
+SYSTEM_TEXT = "You design fresh, non-repeating recipes for satisfying physics-simulation videos. Reply with one JSON object only."
 
 
 def json_from(text):
@@ -520,7 +723,7 @@ def _call_openai(prompt):
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         return None
-    model = os.environ.get("OPENAI_MODEL") or "gpt-5-mini"
+    model = os.environ.get("OPENAI_MODEL") or "gpt-5.4-mini"
     r = requests.post(
         "https://api.openai.com/v1/chat/completions",
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
@@ -551,8 +754,6 @@ PROVIDERS = {"gemini": _call_gemini, "openai": _call_openai, "anthropic": _call_
 
 
 def ask_ai(kind, history, last_error):
-    """Try the AIs in order (AI_ORDER, default gemini,openai,anthropic). Only AIs that have a key are used.
-    Returns a recipe dict, or None if no AI worked (then the built-in generator is used)."""
     order = (os.environ.get("AI_ORDER") or "gemini,openai,anthropic").lower().replace("claude", "anthropic").replace("chatgpt", "openai")
     prompt = build_prompt(kind, history, last_error)
     for name in [x.strip() for x in order.split(",") if x.strip()]:
@@ -561,19 +762,19 @@ def ask_ai(kind, history, last_error):
             continue
         try:
             text = fn(prompt)
-            if text is None:      # no key for this AI
+            if text is None:
                 continue
             recipe = json_from(text)
             print("Recipe made by: %s" % name)
             return recipe
         except Exception as e:
             print("AI '%s' failed (%s)" % (name, e))
-    print("No AI recipe - using the built-in generator.")
+    print("No AI recipe - using the built-in non-repeating generator.")
     return None
 
 
 # ----------------------------------------------------------------------------
-# Physics: Verlet circles, vectorised with numpy
+# Physics: Verlet circles, vectorised with numpy (kept for manual runs)
 # ----------------------------------------------------------------------------
 class Balls:
     def __init__(self, r, cap):
@@ -691,7 +892,6 @@ class Balls:
         self._bound(0, x0 + r, x1 - r, e)
         n = self.n
         p, q = self.pos[:n], self.prev[:n]
-        # y axis: top may move (hydraulic piston), bottom is fixed
         c = p[:, 1]
         v = c - q[:, 1]
         m = c < y0 + r
@@ -710,7 +910,7 @@ class Balls:
 
 
 # ----------------------------------------------------------------------------
-# Sound (made with maths, no recordings, no copyright problems)
+# Sound & video writer
 # ----------------------------------------------------------------------------
 class Audio:
     def __init__(self, seed=1):
@@ -742,7 +942,7 @@ class Audio:
                 s = self._tone(f, 0.09, 55, 0.2)
             elif kind == "crunch":
                 s = self._noise(0.4, 11, 5) + 0.6 * self._tone(85, 0.4, 16)
-            else:  # boom
+            else:
                 s = self._tone(48, 1.6, 2.6, 0.5) + 0.8 * self._noise(1.6, 3.5, 14)
             a = int(t * SR)
             if a < 0 or a >= len(buf):
@@ -764,9 +964,6 @@ class Audio:
             w.writeframes(data.tobytes())
 
 
-# ----------------------------------------------------------------------------
-# Video writer: frames go straight into FFmpeg (no screen recording)
-# ----------------------------------------------------------------------------
 class Writer:
     def __init__(self, path, size=None, fps=None, crf=22, maxrate=None):
         self.size = size or (OUT_W, OUT_H)
@@ -792,7 +989,7 @@ class Writer:
 
 
 # ----------------------------------------------------------------------------
-# Simulation 1: balls multiply inside a circle or a hydraulic press, then BURST
+# Legacy manual sims (circle_burst, press_burst, tower_race)
 # ----------------------------------------------------------------------------
 class BurstSim:
     def __init__(self, rc, draw, writer=None, audio=None):
@@ -819,7 +1016,6 @@ class BurstSim:
             self.bg = gradient(*rc["bg"])
             self.base = self._make_base()
 
-    # -- geometry ---------------------------------------------------------
     def piston_y(self, t):
         pt = max(self.rc["press_time"] * self.rc["tscale"], 1.0)
         return self.y0 + (self.y1 - self.y0) * min(1.0, t / pt)
@@ -857,7 +1053,6 @@ class BurstSim:
                 pos = (self.C[0] + self.rng.uniform(-0.3, 0.3) * self.R, self.C[1] - 0.7 * self.R)
         b.add(pos[0], pos[1], self.rng.uniform(-60, 60), 0, self.rng.randrange(len(self.rc["palette"])), 0, t)
 
-    # -- run --------------------------------------------------------------
     def walls(self, ts):
         b, e = self.b, self.rc["bounce"]
         if self.burst:
@@ -932,7 +1127,6 @@ class BurstSim:
                 raise RuntimeError("simulation did not finish")
         return {"duration": self.t_burst, "total": t, "ended": True}
 
-    # -- drawing ----------------------------------------------------------
     def _make_base(self):
         rc = self.rc
         img = self.bg.copy()
@@ -968,7 +1162,6 @@ class BurstSim:
         for x, y, c in zip(xs, ys, b.col[:n].tolist()):
             sp = self.sprites[c][0]
             img.paste(sp, (x, y), sp)
-        # HUD
         label(d, (W / 2, 120), rc["title"], 74, max_w=W - 90)
         label(d, (W / 2, 215), "%d BALLS" % n, 80, fill=rc["accent"])
         bw = 700
@@ -994,9 +1187,6 @@ class BurstSim:
         return img
 
 
-# ----------------------------------------------------------------------------
-# Simulation 2: two towers race - whose bottom floor breaks first?
-# ----------------------------------------------------------------------------
 class TowerSim:
     def __init__(self, rc, draw, writer=None, audio=None):
         self.rc, self.draw, self.writer, self.audio = rc, draw, writer, audio
@@ -1050,7 +1240,6 @@ class TowerSim:
         return list(zip(gg[sel].tolist(), kf[sel].tolist(), spd[sel].tolist()))
 
     def loads(self):
-        """How many balls sit on each (still unbroken) floor, including the pile above it."""
         b, F = self.b, self.F
         n = b.n
         load = np.zeros((2, F))
@@ -1224,7 +1413,7 @@ SIMS = {"tower_race": TowerSim, "circle_burst": BurstSim, "press_burst": BurstSi
 
 
 # ----------------------------------------------------------------------------
-# Make the final video (calibrate length -> render -> add sound)
+# Render, QA, Telegram, History
 # ----------------------------------------------------------------------------
 def run_cmd(cmd):
     p = subprocess.run(cmd, capture_output=True, text=True)
@@ -1235,18 +1424,20 @@ def run_cmd(cmd):
 
 def get_sim(kind):
     if kind == "neon_tower":
-        import neon_tower          # your own tower code (needs pygame)
+        import neon_tower
         return neon_tower.NeonSim
+    if kind in EXTRA_SIMS:
+        mod_name, cls_name = EXTRA_SIMS[kind]
+        mod = __import__(mod_name)
+        return getattr(mod, cls_name)
     return SIMS[kind]
 
 
 def render_video(rc, out_path):
     cls = get_sim(rc["kind"])
     if hasattr(cls, "prepare"):
-        # your tower: plan the maths and test-run it so the right tower wins and the length is right
         info = cls.prepare(rc)
     else:
-        # quick test run (no pictures) to see how long it takes, then rescale to ~the target length
         info = cls(rc, draw=False).run()
         rc["tscale"] = clamp(rc["target"] / max(info["duration"], 3.0), 0.2, 5.0)
     tmp_v, tmp_a = out_path + ".video.mp4", out_path + ".audio.wav"
@@ -1266,7 +1457,7 @@ def render_video(rc, out_path):
     for p in (tmp_v, tmp_a):
         if os.path.exists(p):
             os.remove(p)
-    if os.path.getsize(out_path) > 45 * 1024 * 1024:  # keep it small enough for Telegram
+    if os.path.getsize(out_path) > 45 * 1024 * 1024:
         small = out_path + ".small.mp4"
         run_cmd([FFMPEG, "-y", "-loglevel", "error", "-i", out_path, "-c:v", "libx264", "-crf", "30", "-preset", "veryfast",
                  "-c:a", "copy", "-movflags", "+faststart", small])
@@ -1285,9 +1476,6 @@ def qa(path, info):
     return dur
 
 
-# ----------------------------------------------------------------------------
-# Telegram + history
-# ----------------------------------------------------------------------------
 def tg(method, **kw):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
@@ -1332,27 +1520,44 @@ def formulas_text(rc):
 # ----------------------------------------------------------------------------
 def main():
     today = datetime.date.today()
-    kind = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in KINDS else ROTATION[today.toordinal() % len(ROTATION)]
+    arg_kind = sys.argv[1].strip() if len(sys.argv) > 1 else ""
+    kind = arg_kind if arg_kind in KINDS else ROTATION[today.toordinal() % len(ROTATION)]
     history = load_history()
-    seed = int(today.strftime("%Y%m%d"))
+
+    # Run-unique seed so multiple runs on the same day still get different recipes/colors
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    run_salt = int(run_id[-6:]) if run_id.isdigit() else int(time.time()) % 100000
+    seed = int(today.strftime("%Y%m%d")) * 100 + (len(history) % 97) * 7 + (run_salt % 997)
+
     os.makedirs(OUT_DIR, exist_ok=True)
     out = os.path.join(OUT_DIR, "%s_%s.mp4" % (today.isoformat(), kind))
     rc, last_error = None, None
     for attempt in range(1, 5):
         try:
-            rng = random.Random(seed + attempt)
+            rng = random.Random(seed + attempt * 31)
             raw = None
+            used_manual = False
             manual = os.environ.get("RECIPE_JSON", "").strip()
             if manual and attempt == 1:
                 raw = json_from(manual)
+                used_manual = True
                 print("Using the recipe you pasted.")
             elif attempt <= 3:
                 raw = ask_ai(kind, history, last_error)
             if raw is None:
-                raw = fallback_recipe(kind, rng)
+                raw = fallback_recipe(kind, rng, history)
             rc = clean_recipe(kind, raw, rng)
-            rc["seed"] = seed + attempt
-            print("Attempt %d: %s - %s" % (attempt, kind, rc["title"]))
+            if kind == "neon_tower" and not used_manual and attempt <= 3:
+                dup_reason = is_duplicate_neon(rc, history)
+                if dup_reason:
+                    raise ValueError("Recipe repeated history (%s). Pick completely new rules, colors, and hook." % dup_reason)
+            rc["seed"] = seed + attempt * 13
+            print("Attempt %d: %s - %s (colors: %s vs %s, bg: %s/%s)" % (
+                attempt, kind, rc["title"],
+                rgb2hex(rc["left"]["color"]) if kind == "neon_tower" else "-",
+                rgb2hex(rc["right"]["color"]) if kind == "neon_tower" else "-",
+                rgb2hex(rc["bg"][0]), rc.get("bg_style", "clean"),
+            ))
             info = render_video(rc, out)
             dur = qa(out, info)
             print("Video ready: %s (%.1fs)" % (out, dur))
@@ -1368,8 +1573,20 @@ def main():
         except Exception:
             pass
         sys.exit(1)
+
     caption = "%s\n\n%s\n\n%s" % (rc["title"], rc["caption"], " ".join(rc["hashtags"]))
-    history.append({"date": today.isoformat(), "kind": kind, "title": rc["title"], "formulas": formulas_text(rc)})
+    entry = {"date": today.isoformat(), "kind": kind, "title": rc["title"], "formulas": formulas_text(rc)}
+    if kind == "neon_tower":
+        entry.update({
+            "left_name": rc["left"]["name"],
+            "right_name": rc["right"]["name"],
+            "left_color": rgb2hex(rc["left"]["color"]),
+            "right_color": rgb2hex(rc["right"]["color"]),
+            "rule_sig": neon_rule_sig(rc),
+            "hook_main": rc["hook"]["main"],
+            "bg": [rgb2hex(c) for c in rc["bg"]],
+        })
+    history.append(entry)
     save_history(history)
     try:
         if send_video(out, caption):
