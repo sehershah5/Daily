@@ -2,11 +2,11 @@
 neon_tower.py - your "D PHYSICS" 100% real-math tower race, running without a window.
 
 This is your newest tower code (same logo, hook banner, neon balls, shake, crown,
-glass sound and win chime, same exact physics numbers) changed in only 3 ways so a
-robot can run it every day:
+glass sound and win chime, same exact physics numbers) updated so a robot can run it
+every day with fresh recipes, colors, and dark background themes:
   1. No window and no screen recording: every frame goes straight into FFmpeg.
-  2. The floor-HP ladder, the colors, the names, the ball-count rule and the power rule
-     of each tower come from a daily "recipe" (written by Gemini).
+  2. The floor-HP ladder, the colors, the names, the ball-count rule, the power rule,
+     and the dark background theme of each race come from a daily "recipe".
   3. A math planner (your blueprint) sets the numbers so the race is neck-to-neck and
      the loser has 5-10% HP left on the final floor. A quick test run (no pictures)
      checks it with the real physics and fixes the numbers before the video is drawn.
@@ -126,6 +126,33 @@ def init_fonts():
     font_hook_badge = _font("bold", 32)
     font_hook_main = _font("bold", 68)
     font_hook_sub = _font("bold", 37)
+
+
+def _make_bg_surface(bg_pair, style, seed, grid_col):
+    surf = pygame.Surface((RENDER_W, RENDER_H))
+    top = np.array(bg_pair[0], dtype=np.float32)
+    bot = np.array(bg_pair[1], dtype=np.float32)
+    t = np.linspace(0.0, 1.0, RENDER_H)[:, None]
+    col_rows = (top * (1.0 - t) + bot * t).astype(np.uint8)
+    arr = np.repeat(col_rows[None, :, :], RENDER_W, axis=0)
+    pygame.surfarray.blit_array(surf, arr)
+
+    if style == "stars":
+        srng = random.Random(seed + 4242)
+        for _ in range(95):
+            sx = srng.randint(0, RENDER_W - 1)
+            sy = srng.randint(0, RENDER_H - 1)
+            rad = srng.choice([1, 1, 2, 2, 3])
+            bright = srng.randint(55, 130)
+            pygame.draw.circle(surf, (bright, bright + 8, min(255, bright + 24)), (sx, sy), rad)
+    elif style == "grid":
+        step = 96
+        line_col = tuple(int(c * 0.55) for c in grid_col)
+        for gx in range(0, RENDER_W, step):
+            pygame.draw.line(surf, line_col, (gx, 0), (gx, RENDER_H), 1)
+        for gy in range(0, RENDER_H, step):
+            pygame.draw.line(surf, line_col, (0, gy), (RENDER_W, gy), 1)
+    return surf
 
 
 _BALL_CACHE = {}
@@ -495,13 +522,14 @@ class PhysicsBall:
 
 
 class Tower:
-    def __init__(self, x, name, accent, label, hp_list, balls_list, power_list, rng, vrng):
+    def __init__(self, x, name, accent, label, hp_list, balls_list, power_list, rng, vrng, grid_color=GRID_LINE_COLOR):
         self.x = x
         self.w = TOWER_W
         self.label_name = name
         self.label = label                              # rule text such as "x3 Power/Floor"
         self.short = label.split("/")[0].strip().upper()
         self.accent = accent
+        self.grid_color = grid_color
         self.ball_radius = BALL_RADIUS
         self.F = len(hp_list)
         self.tower_h = FLOOR_H * self.F
@@ -705,7 +733,7 @@ class Tower:
             cutout_rect = pygame.Rect(t_rect.left - 10, t_rect.top - 2, t_rect.width + 20, t_rect.height + 4)
 
             if i < F - 1:
-                pygame.draw.line(target, GRID_LINE_COLOR, (draw_x + 4, line_y), (draw_x + self.w - 4, line_y), 2)
+                pygame.draw.line(target, self.grid_color, (draw_x + 4, line_y), (draw_x + self.w - 4, line_y), 2)
 
             pygame.draw.rect(target, BG_COLOR, cutout_rect)
             target.blit(t_surf, t_rect)
@@ -877,8 +905,8 @@ def make_plan(rc, target, margin_pct):
     ns, ds = [None, None], [None, None]
     ns[spr], ns[com], ds[spr], ds[com] = nS, nC, dS, dC
     for lst in ns:
-        if max(lst) > MAX_BALLS:
-            raise ValueError("too many balls: %d (the limit is %d)" % (max(lst), MAX_BALLS))
+        if max(lst[:F]) > MAX_BALLS:
+            raise ValueError("too many balls: %d (the limit is %d)" % (max(lst[:F]), MAX_BALLS))
     times = [_times(hp, ns[i], ds[i], rates) for i in (0, 1)]
     return {"hp": hp, "balls": ns, "power": ds, "times": times, "planned_T": [sum(times[0]), sum(times[1])],
             "cscale": cscale, "planned_margin": achieved, "hp_scale": s, "sprinter": spr}
@@ -1045,12 +1073,15 @@ class NeonSim:
         rng = random.Random(seed)                 # physics random numbers (same in test run and final video)
         vrng = random.Random(seed + 7919)         # picture-only random numbers (shake)
         L, R = rc["left"], rc["right"]
-        self.left = Tower(LEFT_TOWER_X, L["name"], L["color"], L["rule"], plan["hp"], plan["balls"][0], plan["power"][0], rng, vrng)
-        self.right = Tower(RIGHT_TOWER_X, R["name"], R["color"], R["rule"], plan["hp"], plan["balls"][1], plan["power"][1], rng, vrng)
+        grid_col = tuple(rc.get("grid") or GRID_LINE_COLOR)
+        self.left = Tower(LEFT_TOWER_X, L["name"], L["color"], L["rule"], plan["hp"], plan["balls"][0], plan["power"][0], rng, vrng, grid_color=grid_col)
+        self.right = Tower(RIGHT_TOWER_X, R["name"], R["color"], R["rule"], plan["hp"], plan["balls"][1], plan["power"][1], rng, vrng, grid_color=grid_col)
         self.F = len(plan["hp"])
         if draw:
             init_fonts()
             self.canvas = pygame.Surface((RENDER_W, RENDER_H))
+            bg_pair = rc.get("bg") or [BG_COLOR, BG_COLOR]
+            self.bg_surf = _make_bg_surface(bg_pair, rc.get("bg_style", "clean"), seed, grid_col)
 
     # -- drawing ----------------------------------------------------------
     def _header_footer(self, display_time, winner):
@@ -1077,7 +1108,7 @@ class NeonSim:
         surface.blit(tm, tm.get_rect(center=(RENDER_W // 2, 2440)))
 
     def _render(self, elapsed, winner, t_win):
-        self.canvas.fill(BG_COLOR)
+        self.canvas.blit(self.bg_surf, (0, 0))
         display_time = t_win if winner is not None else elapsed
         self._header_footer(display_time, winner)
         self.left.draw(self.canvas, is_winner=(winner is self.left))
