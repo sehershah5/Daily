@@ -40,5 +40,11 @@
   "kind": "neon_tower",
   "title": "Power^1.1 vs Power^0.98",
   "formulas": "hp=100*6**(i-1) | left Power^1.1: p**1.1 | right Power^0.98: p**0.98 | winner=left"
+ },
+ {
+  "date": "2026-12-30",
+  "kind": "neon_tower",
+  "title": "\u00d73 Power vs \u00d76 Power",
+  "formulas": "hp=2000*4.5**(i-1) | left \u00d73 Power/Floor: q*3 | right \u00d76 Power/Floor: q*6 | winner=right"
  }
 ]
