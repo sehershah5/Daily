@@ -2,17 +2,17 @@ name: Daily video
 
 on:
   schedule:
-    # Runs every day at 03:30 UTC (= 08:30 in Pakistan). GitHub uses UTC time.
+    # Runs every day at 03:30 UTC (= 11:30 MYT / 08:30 PKT). GitHub uses UTC time.
     - cron: "30 3 * * *"
   workflow_dispatch:
     inputs:
       kind:
-        description: "Which video to make"
+        description: "Which video to make (default: neon_tower)"
         type: choice
-        default: auto
+        default: neon_tower
         options:
-          - auto
           - neon_tower
+          - auto
           - tower_race
           - circle_burst
           - press_burst
