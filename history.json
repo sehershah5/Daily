@@ -34,5 +34,11 @@
   "kind": "press_burst",
   "title": "Press Burst: Exponential Pressure Crush",
   "formulas": "growth=min(38, round(sqrt(n*2) + exp(f*4.5))) tick=0.55"
+ },
+ {
+  "date": "2026-12-30",
+  "kind": "neon_tower",
+  "title": "Power^1.1 vs Power^0.98",
+  "formulas": "hp=100*6**(i-1) | left Power^1.1: p**1.1 | right Power^0.98: p**0.98 | winner=left"
  }
 ]
