@@ -46,5 +46,21 @@
   "kind": "neon_tower",
   "title": "\u00d73 Power vs \u00d76 Power",
   "formulas": "hp=2000*4.5**(i-1) | left \u00d73 Power/Floor: q*3 | right \u00d76 Power/Floor: q*6 | winner=right"
+ },
+ {
+  "date": "2026-12-31",
+  "kind": "neon_tower",
+  "title": "+25% Balls vs -10% Balls",
+  "formulas": "hp=2070*1.1**(i-1) | left +25% Balls/Floor: q | right -10% Balls/Floor: q | winner=left",
+  "left_name": "LIME",
+  "right_name": "CYAN",
+  "left_color": "#39ff14",
+  "right_color": "#00eaff",
+  "rule_sig": "n*0.9|q||n*1.25|q",
+  "hook_main": "20 GROW VS 627 SHRINK",
+  "bg": [
+   "#0c030f",
+   "#1e0824"
+  ]
  }
 ]
