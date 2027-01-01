@@ -62,5 +62,21 @@
    "#0c030f",
    "#1e0824"
   ]
+ },
+ {
+  "date": "2027-01-01",
+  "kind": "neon_tower",
+  "title": "\u00d72 Power vs \u00d73.5 Power",
+  "formulas": "hp=1000*2.7**(i-1) | left \u00d72 Power/Floor: q*2 | right \u00d73.5 Power/Floor: q*3.5 | winner=right",
+  "left_name": "CRIMSON",
+  "right_name": "BLUE",
+  "left_color": "#ff2d73",
+  "right_color": "#28afff",
+  "rule_sig": "n|q*2||n|q*3.5",
+  "hook_main": "WATCH HOW FAST IT FLIPS!",
+  "bg": [
+   "#04040a",
+   "#0d0f24"
+  ]
  }
 ]
